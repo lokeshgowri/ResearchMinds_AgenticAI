@@ -1,0 +1,19 @@
+flowchart TD
+    U[User topic] --> UI[Streamlit UI]
+    UI --> G[LangGraph research workflow]
+    G --> O[Orchestrator\nselect next action]
+    O -->|search| SA[Search agent]
+    O -->|read source| RA[Reader agent]
+    O -->|draft or revise| W[Writer chain]
+    SA -->|web_search MCP tool| MCP[Custom MCP server]
+    RA -->|scrape_url MCP tool| MCP
+    MCP -->|tool results| SA
+    MCP -->|page content| RA
+    SA -->|search results| O
+    RA -->|source evidence| O
+    W --> C[Structured critic]
+    C -->|revise / more research| O
+    C -->|approved or revision limit| R[Markdown report + JSON trace]
+    R --> UI
+    R -. optional .-> E[Email MCP tool]
+    UI -->|optional timeout injection| G
