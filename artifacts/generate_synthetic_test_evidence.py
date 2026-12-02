@@ -97,15 +97,11 @@ async def run_case(label: str, inject_timeout: bool):
     search = MockTool("web_search")
     scrape = MockTool("scrape_url")
     saved = {
-        "build_search_agent": pipeline.build_search_agent,
-        "build_reader_agent": pipeline.build_reader_agent,
         "orchestrator_chain": pipeline.orchestrator_chain,
         "writer_chain": pipeline.writer_chain,
         "critic_chain": pipeline.critic_chain,
         "ainvoke_with_rate_limit_retry": pipeline.ainvoke_with_rate_limit_retry,
     }
-    pipeline.build_search_agent = lambda tools: MockAgent(search, {"query": TOPIC})
-    pipeline.build_reader_agent = lambda tools: MockAgent(scrape, {"url": "https://example.test/agentic-workflow"})
     pipeline.orchestrator_chain = MockOrchestrator()
     pipeline.writer_chain = MockWriter()
     pipeline.critic_chain = MockCritic()

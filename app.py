@@ -471,7 +471,11 @@ with col_input:
             value=False,
             help="Injects one controlled timeout before search. The workflow retries and continues; leave off for normal runs.",
         )
-        run_btn = st.button("Run autonomous agent →", use_container_width=True)
+        run_btn = st.button(
+            "Run autonomous agent →",
+            use_container_width=True,
+            disabled=st.session_state.running,
+        )
 
     examples = ["LLM agents 2026", "CRISPR gene editing", "Fusion energy progress"]
     chips_html = '<div class="chip-row"><span class="chip-label">Examples</span>'
@@ -675,22 +679,17 @@ if r or st.session_state.trace_log:
             )
 
     if "writer" in r:
-        st.markdown('<div style="margin-top: 1.2rem;"></div>', unsafe_allow_html=True)
-        with st.container(border=True):
-            st.markdown('<div class="doc-label teal">Research Report</div>', unsafe_allow_html=True)
+        with st.expander("Research Report", expanded=False):
             st.markdown(r["writer"])
-
-        st.download_button(
-            label="Download report (.md)",
-            data=r["writer"],
-            file_name=f"research_report_{int(time.time())}.md",
-            mime="text/markdown",
-        )
+            st.download_button(
+                label="Download report (.md)",
+                data=r["writer"],
+                file_name=f"research_report_{int(time.time())}.md",
+                mime="text/markdown",
+            )
 
     if "critic" in r:
-        st.markdown('<div style="margin-top: 1.2rem;"></div>', unsafe_allow_html=True)
-        with st.container(border=True):
-            st.markdown('<div class="doc-label gold">Critic Review</div>', unsafe_allow_html=True)
+        with st.expander("Critic Review", expanded=False):
             st.markdown(r["critic"])
 
     if "deliver" in r:

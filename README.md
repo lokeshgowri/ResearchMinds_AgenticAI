@@ -4,8 +4,8 @@ ResearchMind accepts a research topic, plans a sequence of searches and source r
 
 ## What it does
 
-- **Plans:** A LangGraph orchestrator chooses whether to search, read a source, or draft the report. Its selected action and instruction appear in the UI trace.
-- **Uses tools:** A custom MCP server exposes Tavily web search and URL scraping as separate tools.
+- **Plans:** Gemini creates the initial research instruction. LangGraph then routes search → source read → draft deterministically, and the selected actions appear in the UI trace.
+- **Uses tools:** A custom MCP server exposes Tavily web search and URL scraping as separate tools. The graph calls these tools directly, without an extra model round-trip just to select a single available tool.
 - **Recovers:** Gemini calls use bounded exponential backoff for rate-limit and temporary service errors. The UI also has an optional one-time search-timeout injection; the graph records the failure, retries once, and continues.
 - **Reviews:** A structured critic scores the report and requests revisions or more research. Revision count is capped at three.
 - **Reports:** The Streamlit UI displays the report, source material, critic feedback, and an execution trace. Download the Markdown report and JSON execution log from the results area.
@@ -77,6 +77,7 @@ artifacts/             Architecture diagram, run evidence, and synthetic test fi
 - The report and critic are LLM-generated; scores are advisory and not a factuality guarantee.
 - Source quality and coverage depend on search results and page accessibility. Scraped pages may omit dynamic content.
 - Retry handling is intentionally limited. Search gets one additional attempt at the graph level; Gemini temporary errors get up to three attempts.
+- For responsiveness, ordinary tool-to-tool routing is deterministic after the initial plan. A new planning call is made only when the critic requests additional research.
 - Email delivery is optional and uses Gmail SMTP credentials. It is not required for the core workflow.
 - No benchmark dataset is supplied or assumed. The application gathers live data at run time; any examples marked synthetic are only illustrative logs, not real evaluation results.
 

@@ -1,13 +1,12 @@
 import os
 import sys
 import operator
+import re
 from typing import TypedDict, Annotated, Any
 from langgraph.graph import StateGraph, END
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
 from agents import (
-    build_search_agent,
-    build_reader_agent,
     build_delivery_agent,
     orchestrator_chain,
     writer_chain,
@@ -69,6 +68,12 @@ def build_research_graph(all_mcp_tools: list):
     search_tools = [t for t in all_mcp_tools if t.name == "web_search"]
     reader_tools = [t for t in all_mcp_tools if t.name == "scrape_url"]
     email_tools = [t for t in all_mcp_tools if t.name == "send_research_email"]
+    search_tool = search_tools[0] if search_tools else None
+    reader_tool = reader_tools[0] if reader_tools else None
+
+    def first_url(text: str) -> str | None:
+        match = re.search(r"https?://[^\s<>\])}]+", text or "")
+        return match.group(0).rstrip(".,;)") if match else None
 
     async def orchestrator_node(state: ResearchState):
         search_notes = state.get("search_notes", [])
@@ -89,40 +94,59 @@ def build_research_graph(all_mcp_tools: list):
             else "None"
         )
 
-        decision = await ainvoke_with_rate_limit_retry(
-            orchestrator_chain,
-            {
-                "topic": state["topic"],
-                "search_count": steps,
-                "search_notes": "\n---\n".join(search_notes) or "None yet.",
-                "scraped_notes": "\n---\n".join(scraped_notes) or "None yet.",
-                "feedback": feedback_summary,
-            },
-        )
-
-        chosen_route = decision.next_action
-        chosen_instruction = decision.instruction
-
-        # Ensure Reader scrapes at least one primary URL before writing
-        combined_search = "\n".join(search_notes)
-        if (
-            chosen_route == "write_report"
-            and len(search_notes) > 0
-            and len(scraped_notes) == 0
-            and "http" in combined_search
-        ):
-            chosen_route = "scrape_url"
-            chosen_instruction = (
-                "Select the most authoritative URL from the search results and scrape it for deeper facts."
+        # Ask the model to decompose the goal once. After that, the graph can
+        # deterministically route search -> source read -> draft without paying
+        # for a planner call between every pair of agents.
+        if not search_notes:
+            decision = await ainvoke_with_rate_limit_retry(
+                orchestrator_chain,
+                {
+                    "topic": state["topic"],
+                    "search_count": steps,
+                    "search_notes": "None yet.",
+                    "scraped_notes": "None yet.",
+                    "feedback": feedback_summary,
+                },
             )
+            return {
+                "next_instruction": decision.instruction or f"Find reliable sources about: {state['topic']}",
+                "_route": "search_more",
+            }
+
+        if critique and critique.get("decision") == "need_more_research" and steps < 4:
+            decision = await ainvoke_with_rate_limit_retry(
+                orchestrator_chain,
+                {
+                    "topic": state["topic"],
+                    "search_count": steps,
+                    "search_notes": "\n---\n".join(search_notes),
+                    "scraped_notes": "\n---\n".join(scraped_notes) or "None yet.",
+                    "feedback": feedback_summary,
+                },
+            )
+            return {
+                "next_instruction": decision.instruction or f"Find additional evidence about: {state['topic']}",
+                "_route": "search_more",
+            }
+
+        if not scraped_notes:
+            url = first_url("\n".join(search_notes))
+            if not url:
+                return {
+                    "next_instruction": f"Search for authoritative sources with accessible URLs about: {state['topic']}",
+                    "_route": "search_more",
+                }
+            return {
+                "next_instruction": f"Read this source URL: {url}",
+                "_route": "scrape_url",
+            }
 
         return {
-            "next_instruction": chosen_instruction,
-            "_route": chosen_route,
+            "next_instruction": "Write the report from the gathered search results and scraped source.",
+            "_route": "write_report",
         }
 
     async def search_node(state: ResearchState):
-        agent = build_search_agent(search_tools)
         query = state.get("next_instruction") or f"Find recent, reliable information about: {state['topic']}"
         recovery_events = []
         failure_injected = state.get("failure_injected", False)
@@ -136,11 +160,15 @@ def build_research_graph(all_mcp_tools: list):
         try:
             if inject_now:
                 raise TimeoutError("deliberate demo timeout")
-            res = await ainvoke_with_rate_limit_retry(agent, {"messages": [("user", query)]})
+            if search_tool is None:
+                raise RuntimeError("MCP web_search tool is unavailable")
+            res = await search_tool.ainvoke({"query": query})
         except Exception as first_error:
             recovery_events.append(f"Search attempt 1 failed ({type(first_error).__name__}); retrying once.")
             try:
-                res = await ainvoke_with_rate_limit_retry(agent, {"messages": [("user", query)]})
+                if search_tool is None:
+                    raise RuntimeError("MCP web_search tool is unavailable")
+                res = await search_tool.ainvoke({"query": query})
             except Exception as retry_error:
                 return {
                     "search_notes": [f"Search failed after one retry: {retry_error}"],
@@ -152,31 +180,27 @@ def build_research_graph(all_mcp_tools: list):
                 }
             recovery_events.append("Search retry succeeded; continuing the research workflow.")
         return {
-            "search_notes": [extract_text(res["messages"][-1].content)],
+            "search_notes": [extract_text(res)],
             "research_steps": state.get("research_steps", 0) + 1,
             "failure_injected": failure_injected,
             "recovery_events": recovery_events,
         }
 
     async def reader_node(state: ResearchState):
-        agent = build_reader_agent(reader_tools)
-        instruction = state.get("next_instruction", "Scrape the most relevant URL.")
-        search_context = "\n\n".join(state.get("search_notes", []))[:2500]
-        res = await ainvoke_with_rate_limit_retry(
-            agent,
-            {
-                "messages": [
-                    (
-                        "user",
-                        f"Follow this instruction: {instruction}\n\n"
-                        f"Use your scrape_url tool on the best URL below and summarize the facts.\n\n"
-                        f"Available Search Context:\n{search_context}",
-                    )
-                ]
-            },
+        url = first_url(state.get("next_instruction", "")) or first_url(
+            "\n".join(state.get("search_notes", []))
         )
+        if reader_tool is None:
+            content = "Could not read source: MCP scrape_url tool is unavailable."
+        elif not url:
+            content = "Could not read source: no URL was present in the search results."
+        else:
+            try:
+                content = await reader_tool.ainvoke({"url": url})
+            except Exception as error:
+                content = f"Could not scrape URL {url}: {type(error).__name__}: {error}"
         return {
-            "scraped_notes": [extract_text(res["messages"][-1].content)],
+            "scraped_notes": [extract_text(content)],
             "research_steps": state.get("research_steps", 0) + 1,
         }
 
